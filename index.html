@@ -1,0 +1,189 @@
+<!DOCTYPE html>
+<html lang="fi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Matkasää — Reittisää, kelikamerat ja liikennetiedot</title>
+  <meta name="description" content="Matkasää-sovellus: Ilmatieteen laitoksen sääennusteet reitille 50 km välein arvioidun saapumisajan mukaan, lähimmät kelikamerat ja Digitrafficin liikennetiedotteet OpenStreetMap-kartalla.">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">🛣️</div>
+      <div>
+        <h1>Matkasää</h1>
+        <p class="brand-sub">Ilmatieteen laitos · Kelikamerat · Liikennetiedot</p>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <span id="lastUpdated" class="update-badge" aria-live="polite">Ei vielä haettu</span>
+      <button id="refreshBtn" type="button" class="btn btn-refresh" disabled title="Päivitä uusimmat säätiedot, kelikamerakuvat ja liikennetiedotteet">
+        <span class="refresh-icon" aria-hidden="true">↻</span>
+        <span>Päivitä</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="app-layout">
+    <!-- Left column: controls & route timeline -->
+    <aside class="sidebar">
+      <section class="panel form-panel" aria-label="Reitin valinta">
+        <div class="field-group">
+          <label for="originInput">Lähtöpiste (A)</label>
+          <div class="input-row">
+            <div class="autocomplete-wrap">
+              <span class="pin-dot pin-a" aria-hidden="true">A</span>
+              <input id="originInput" type="text" placeholder="Osoite, paikkakunta tai valitse kartalta..." autocomplete="off">
+              <div id="originSuggestions" class="suggestions" role="listbox" hidden></div>
+            </div>
+            <button id="originGpsBtn" type="button" class="btn-icon" title="Käytä omaa sijaintia (GPS)" aria-label="Käytä omaa sijaintia lähtöpisteenä">📍</button>
+            <button id="originMapBtn" type="button" class="btn-icon" title="Valitse lähtöpiste kartalta" aria-label="Valitse lähtöpiste kartalta">🗺️</button>
+          </div>
+          <div id="originCoords" class="coord-hint"></div>
+        </div>
+
+        <div class="swap-row">
+          <button id="swapBtn" type="button" class="btn-swap" title="Vaihda lähtöpiste ja kohde päittäin">⇅ Vaihda suunta</button>
+        </div>
+
+        <div class="field-group">
+          <label for="destInput">Kohde (B)</label>
+          <div class="input-row">
+            <div class="autocomplete-wrap">
+              <span class="pin-dot pin-b" aria-hidden="true">B</span>
+              <input id="destInput" type="text" placeholder="Osoite, paikkakunta tai valitse kartalta..." autocomplete="off">
+              <div id="destSuggestions" class="suggestions" role="listbox" hidden></div>
+            </div>
+            <button id="destGpsBtn" type="button" class="btn-icon" title="Käytä omaa sijaintia (GPS)" aria-label="Käytä omaa sijaintia kohteena">📍</button>
+            <button id="destMapBtn" type="button" class="btn-icon" title="Valitse kohde kartalta" aria-label="Valitse kohde kartalta">🗺️</button>
+          </div>
+          <div id="destCoords" class="coord-hint"></div>
+        </div>
+
+        <div class="field-group">
+          <label for="departureInput">Lähtöaika</label>
+          <div class="time-row">
+            <input id="departureInput" type="datetime-local">
+            <div class="time-presets">
+              <button type="button" class="chip-btn" data-preset="now">Nyt</button>
+              <button type="button" class="chip-btn" data-preset="plus1h">+1 h</button>
+              <button type="button" class="chip-btn" data-preset="plus3h">+3 h</button>
+              <button type="button" class="chip-btn" data-preset="tomorrow8">Huom. 08:00</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-actions">
+          <button id="searchRouteBtn" type="button" class="btn btn-primary">
+            Hae matkasää ja liikennetiedot
+          </button>
+        </div>
+
+        <div id="quickRoutes" class="quick-routes">
+          <span class="quick-label">Pikareitit:</span>
+          <button type="button" class="chip-btn" data-quick="hel-tre">Helsinki → Tampere</button>
+          <button type="button" class="chip-btn" data-quick="hel-oul">Helsinki → Oulu</button>
+          <button type="button" class="chip-btn" data-quick="tku-jkl">Turku → Jyväskylä</button>
+        </div>
+      </section>
+
+      <div id="statusBanner" class="status-banner" hidden role="status" aria-live="polite"></div>
+
+      <!-- Summary bar when route is loaded -->
+      <section id="routeSummary" class="panel summary-panel" hidden aria-label="Matkan yhteenveto">
+        <div class="summary-grid">
+          <div class="summary-item">
+            <span class="summary-label">Matka</span>
+            <strong id="sumDistance">-- km</strong>
+          </div>
+          <div class="summary-item">
+            <span class="summary-label">Ajoaika</span>
+            <strong id="sumDuration">--</strong>
+          </div>
+          <div class="summary-item">
+            <span class="summary-label">Perillä n.</span>
+            <strong id="sumArrival">--:--</strong>
+          </div>
+          <div class="summary-item">
+            <span class="summary-label">Häiriöt</span>
+            <strong id="sumDisruptions">0</strong>
+          </div>
+        </div>
+        <div id="summaryRoads" class="summary-roads"></div>
+      </section>
+
+      <!-- Tabs when route is loaded -->
+      <div id="viewTabs" class="view-tabs" hidden role="tablist">
+        <button type="button" class="tab-btn active" data-tab="all" role="tab" aria-selected="true">Kaikki</button>
+        <button type="button" class="tab-btn" data-tab="weather" role="tab" aria-selected="false">Sää &amp; kamerat (<span id="tabWeatherCount">0</span>)</button>
+        <button type="button" class="tab-btn" data-tab="disruptions" role="tab" aria-selected="false">Häiriöt ! (<span id="tabDisruptionCount">0</span>)</button>
+      </div>
+
+      <!-- Disruptions list -->
+      <section id="disruptionsSection" class="results-section" hidden aria-label="Liikennehäiriöt ja tietyöt reitillä">
+        <div class="section-header">
+          <h2><span class="excl-inline">!</span> Häiriöt ja tietyöt reitillä</h2>
+          <span id="disruptionsBadge" class="count-pill">0</span>
+        </div>
+        <div id="disruptionsList" class="disruptions-list"></div>
+      </section>
+
+      <!-- Waypoint weather & cameras timeline -->
+      <section id="waypointsSection" class="results-section" hidden aria-label="Reitin sääpisteet 50 km välein">
+        <div class="section-header">
+          <h2>Sää ja kelikamerat (~50 km välein)</h2>
+          <span id="waypointsBadge" class="count-pill">0</span>
+        </div>
+        <div id="waypointsList" class="waypoints-list"></div>
+      </section>
+
+      <footer class="sidebar-footer">
+        Kartta: <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> ·
+        Reititys: OSRM ·
+        Sää: <a href="https://www.ilmatieteenlaitos.fi/avoin-data" target="_blank" rel="noopener">Ilmatieteen laitos (FMI)</a> ·
+        Kamerat &amp; liikenne: <a href="https://www.digitraffic.fi/" target="_blank" rel="noopener">Fintraffic Digitraffic</a> (CC BY 4.0)
+      </footer>
+    </aside>
+
+    <!-- Right column: OpenStreetMap -->
+    <section class="map-pane" aria-label="OpenStreetMap-reittikartta">
+      <div id="mapPickBanner" class="map-pick-banner" hidden>
+        <span id="mapPickText">Klikkaa kartalta piste</span>
+        <button id="cancelMapPickBtn" type="button" class="chip-btn">Peruuta</button>
+      </div>
+
+      <div class="map-toolbar">
+        <label class="map-toggle"><input id="toggleWeather" type="checkbox" checked> Sääpisteet</label>
+        <label class="map-toggle"><input id="toggleCameras" type="checkbox" checked> Kamerat</label>
+        <label class="map-toggle"><input id="toggleDisruptions" type="checkbox" checked> Häiriöt (!)</label>
+        <button id="fitRouteBtn" type="button" class="map-tool-btn" hidden title="Keskitä kartta reittiin">Keskitä reitti</button>
+      </div>
+
+      <div id="map"></div>
+    </section>
+  </main>
+
+  <!-- Camera image lightbox -->
+  <div id="lightbox" class="lightbox" hidden role="dialog" aria-modal="true" aria-labelledby="lightboxTitle">
+    <div class="lightbox-card">
+      <div class="lightbox-header">
+        <div>
+          <h3 id="lightboxTitle">Kelikamera</h3>
+          <p id="lightboxMeta" class="lightbox-meta"></p>
+        </div>
+        <button id="lightboxClose" type="button" class="btn-icon" aria-label="Sulje kuva">✕</button>
+      </div>
+      <div id="lightboxPresets" class="preset-pills"></div>
+      <div class="lightbox-img-wrap">
+        <img id="lightboxImg" src="" alt="Kelikamerakuva">
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+  <script src="app.js"></script>
+</body>
+</html>
