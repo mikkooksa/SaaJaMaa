@@ -63,7 +63,9 @@
   const state = {
     origin: null,     // { lat, lon, label }
     dest: null,       // { lat, lon, label }
-    pickMode: null,   // 'origin' | 'dest' | null
+    vias: [],         // [{ id, lat, lon, label, inputVal, etaText }]
+    nextViaSeq: 1,
+    pickMode: null,   // 'origin' | 'dest' | 'via:<id>' | null
     activeTab: 'all',
     isLoading: false,
     refreshNonce: Date.now(),
@@ -87,6 +89,8 @@
     destGpsBtn: document.getElementById('destGpsBtn'),
     originMapBtn: document.getElementById('originMapBtn'),
     destMapBtn: document.getElementById('destMapBtn'),
+    viaPointsList: document.getElementById('viaPointsList'),
+    addViaBtn: document.getElementById('addViaBtn'),
     swapBtn: document.getElementById('swapBtn'),
     departureInput: document.getElementById('departureInput'),
     searchRouteBtn: document.getElementById('searchRouteBtn'),
@@ -144,6 +148,19 @@
 
   let originMarker = null;
   let destMarker = null;
+  const viaMarkers = new Map(); // viaId -> L.Marker
+
+  function viaLetter(idx) {
+    // C, D, E, F, ... Z, then V25...
+    if (idx < 24) return String.fromCharCode(67 + idx);
+    return `V${idx + 1}`;
+  }
+
+  function updateAddViaBtnLabel() {
+    if (!el.addViaBtn) return;
+    const nextL = viaLetter(state.vias.length);
+    el.addViaBtn.textContent = `+ Lisää välietappi (${nextL})`;
+  }
 
   // ==================== Utilities ====================
   function escapeHtml(str) {
@@ -343,15 +360,290 @@
     state.pickMode = mode;
     el.originMapBtn.classList.toggle('active', mode === 'origin');
     el.destMapBtn.classList.toggle('active', mode === 'dest');
+    el.viaPointsList.querySelectorAll('[data-via-map]').forEach(btn => {
+      btn.classList.toggle('active', mode === `via:${btn.dataset.viaMap}`);
+    });
     el.mapDiv.classList.toggle('pick-mode', Boolean(mode));
     if (mode) {
-      el.mapPickText.textContent = mode === 'origin'
-        ? 'Klikkaa kartalta lähtöpiste (A)'
-        : 'Klikkaa kartalta kohde (B)';
+      if (mode === 'origin') {
+        el.mapPickText.textContent = 'Klikkaa kartalta lähtöpiste (A)';
+      } else if (mode === 'dest') {
+        el.mapPickText.textContent = 'Klikkaa kartalta kohde (B)';
+      } else if (mode.startsWith('via:')) {
+        const vid = mode.slice(4);
+        const idx = state.vias.findIndex(v => v.id === vid);
+        const letter = idx >= 0 ? viaLetter(idx) : 'C';
+        el.mapPickText.textContent = `Klikkaa kartalta välietappi (${letter})`;
+      }
       el.mapPickBanner.hidden = false;
     } else {
       el.mapPickBanner.hidden = true;
     }
+  }
+
+  // ==================== Via-Points (C, D, E, F...) Management ====================
+  function syncViaMarkers() {
+    for (const marker of viaMarkers.values()) {
+      layers.endpoints.removeLayer(marker);
+    }
+    viaMarkers.clear();
+
+    state.vias.forEach((via, idx) => {
+      if (via.lat == null || via.lon == null) return;
+      const letter = viaLetter(idx);
+      const icon = L.divIcon({
+        className: '',
+        html: `<div class="marker-ab marker-via">${escapeHtml(letter)}</div>`,
+        iconSize: [30, 30],
+        iconAnchor: [15, 15]
+      });
+
+      const tip = `Välietappi ${letter}: ${escapeHtml(via.label || `${via.lat.toFixed(4)}, ${via.lon.toFixed(4)}`)}${via.etaText ? ` (${escapeHtml(via.etaText)})` : ''}`;
+      const marker = L.marker([via.lat, via.lon], { icon, draggable: true, zIndexOffset: 880 })
+        .addTo(layers.endpoints)
+        .bindTooltip(tip);
+
+      const popEl = document.createElement('div');
+      popEl.className = 'popup-box';
+      popEl.innerHTML = `
+        <h4>Välietappi ${escapeHtml(letter)}</h4>
+        <p>${escapeHtml(via.label || `${via.lat.toFixed(4)}, ${via.lon.toFixed(4)}`)}</p>
+        ${via.etaText ? `<p style="color:#93c5fd;">${escapeHtml(via.etaText)}</p>` : ''}
+        <p style="font-size:11px;color:#94a3b8;">Voit siirtää pistettä raahaamalla kartalla.</p>
+        <div class="popup-actions">
+          <button type="button" class="popup-btn secondary" data-del-via="${escapeHtml(via.id)}">Poista etappi (${escapeHtml(letter)})</button>
+        </div>
+      `;
+      popEl.querySelector('[data-del-via]').addEventListener('click', () => {
+        map.closePopup();
+        removeViaPoint(via.id);
+      });
+      marker.bindPopup(popEl);
+
+      marker.on('dragend', async () => {
+        const ll = marker.getLatLng();
+        const label = await reverseGeocodeLabel(ll.lat, ll.lng);
+        setViaPoint(via.id, { lat: ll.lat, lon: ll.lng, label }, { pan: false });
+        if (state.origin && state.dest && state.routeData) runRouteSearch(false);
+      });
+
+      viaMarkers.set(via.id, marker);
+    });
+  }
+
+  function renderViaPointsList() {
+    updateAddViaBtnLabel();
+    el.viaPointsList.innerHTML = state.vias.map((via, idx) => {
+      const letter = viaLetter(idx);
+      const coordParts = [];
+      if (via.lat != null && via.lon != null) {
+        coordParts.push(`${via.lat.toFixed(4)}, ${via.lon.toFixed(4)}`);
+      }
+      if (via.etaText) coordParts.push(via.etaText);
+      const isPickActive = state.pickMode === `via:${via.id}`;
+
+      return `
+        <div class="via-item" data-via-id="${escapeHtml(via.id)}">
+          <div class="via-item-head">
+            <label for="via-input-${escapeHtml(via.id)}">Välietappi (${escapeHtml(letter)})</label>
+            <div class="via-item-controls">
+              <button type="button" class="btn-mini" data-via-move="up" data-via-id="${escapeHtml(via.id)}" ${idx === 0 ? 'disabled' : ''} title="Siirrä ylemmäs" aria-label="Siirrä välietappia ${escapeHtml(letter)} ylemmäs">↑</button>
+              <button type="button" class="btn-mini" data-via-move="down" data-via-id="${escapeHtml(via.id)}" ${idx === state.vias.length - 1 ? 'disabled' : ''} title="Siirrä alemmas" aria-label="Siirrä välietappia ${escapeHtml(letter)} alemmas">↓</button>
+              <button type="button" class="btn-mini danger" data-via-remove="${escapeHtml(via.id)}" title="Poista välietappi" aria-label="Poista välietappi ${escapeHtml(letter)}">✕</button>
+            </div>
+          </div>
+          <div class="input-row">
+            <div class="autocomplete-wrap">
+              <span class="pin-dot pin-via" aria-hidden="true">${escapeHtml(letter)}</span>
+              <input id="via-input-${escapeHtml(via.id)}" type="text" value="${escapeHtml(via.inputVal ?? via.label ?? '')}" placeholder="Välietapin osoite tai valitse kartalta..." autocomplete="off">
+              <div id="via-sug-${escapeHtml(via.id)}" class="suggestions" role="listbox" hidden></div>
+            </div>
+            <button type="button" class="btn-icon" data-via-gps="${escapeHtml(via.id)}" title="Käytä omaa sijaintia (GPS)" aria-label="Käytä omaa sijaintia välietapille ${escapeHtml(letter)}">📍</button>
+            <button type="button" class="btn-icon ${isPickActive ? 'active' : ''}" data-via-map="${escapeHtml(via.id)}" title="Valitse välietappi kartalta" aria-label="Valitse välietappi ${escapeHtml(letter)} kartalta">🗺️</button>
+          </div>
+          <div id="via-coords-${escapeHtml(via.id)}" class="coord-hint">${escapeHtml(coordParts.join(' · '))}</div>
+        </div>
+      `;
+    }).join('');
+
+    // Wire autocomplete for each rendered via input
+    state.vias.forEach(via => {
+      const inp = document.getElementById(`via-input-${via.id}`);
+      const box = document.getElementById(`via-sug-${via.id}`);
+      if (inp && box) setupViaAutocomplete(via.id, inp, box);
+    });
+  }
+
+  function addViaPoint(point = null, { focus = true, autoRoute = false } = {}) {
+    const id = `via_${state.nextViaSeq++}`;
+    const via = {
+      id,
+      lat: point?.lat ?? null,
+      lon: point?.lon ?? null,
+      label: point?.label ?? '',
+      inputVal: point?.label ?? '',
+      etaText: ''
+    };
+    state.vias.push(via);
+    renderViaPointsList();
+    syncViaMarkers();
+    saveLastPoints();
+    if (focus) {
+      const inp = document.getElementById(`via-input-${id}`);
+      if (inp) inp.focus();
+    }
+    if (autoRoute && state.origin && state.dest && state.routeData) {
+      runRouteSearch(false);
+    }
+    return via;
+  }
+
+  function setViaPoint(viaId, point, { pan = true, updateInput = true } = {}) {
+    const via = state.vias.find(v => v.id === viaId);
+    if (!via) return;
+    via.lat = point.lat;
+    via.lon = point.lon;
+    via.label = point.label;
+    via.inputVal = point.label;
+    via.etaText = '';
+
+    const inp = document.getElementById(`via-input-${viaId}`);
+    const hint = document.getElementById(`via-coords-${viaId}`);
+    if (inp && updateInput) inp.value = point.label;
+    if (hint) hint.textContent = `${point.lat.toFixed(4)}, ${point.lon.toFixed(4)}`;
+
+    syncViaMarkers();
+    if (pan && !state.routeData) {
+      map.setView([point.lat, point.lon], Math.max(map.getZoom(), 9));
+    }
+    saveLastPoints();
+  }
+
+  function removeViaPoint(viaId) {
+    const idx = state.vias.findIndex(v => v.id === viaId);
+    if (idx < 0) return;
+    const hadCoords = state.vias[idx].lat != null;
+    state.vias.splice(idx, 1);
+    if (state.pickMode === `via:${viaId}`) setPickMode(null);
+    renderViaPointsList();
+    syncViaMarkers();
+    saveLastPoints();
+    if (hadCoords && state.origin && state.dest && state.routeData) {
+      runRouteSearch(false);
+    }
+  }
+
+  function moveViaPoint(viaId, direction) {
+    const idx = state.vias.findIndex(v => v.id === viaId);
+    if (idx < 0) return;
+    const target = direction === 'up' ? idx - 1 : idx + 1;
+    if (target < 0 || target >= state.vias.length) return;
+    const [item] = state.vias.splice(idx, 1);
+    state.vias.splice(target, 0, item);
+    renderViaPointsList();
+    syncViaMarkers();
+    saveLastPoints();
+    if (state.origin && state.dest && state.routeData) {
+      runRouteSearch(false);
+    }
+  }
+
+  function clearAllVias() {
+    state.vias = [];
+    if (state.pickMode && state.pickMode.startsWith('via:')) setPickMode(null);
+    renderViaPointsList();
+    syncViaMarkers();
+    saveLastPoints();
+  }
+
+  function setupViaAutocomplete(viaId, inputEl, boxEl) {
+    let timer = null;
+    let lastResults = [];
+    const hide = () => { boxEl.hidden = true; };
+
+    inputEl.addEventListener('input', () => {
+      const via = state.vias.find(v => v.id === viaId);
+      if (via) {
+        via.inputVal = inputEl.value;
+        if (via.lat != null && inputEl.value.trim() !== via.label) {
+          via.lat = null;
+          via.lon = null;
+          via.label = '';
+          via.etaText = '';
+          const hint = document.getElementById(`via-coords-${viaId}`);
+          if (hint) hint.textContent = '';
+          syncViaMarkers();
+          saveLastPoints();
+        }
+      }
+      clearTimeout(timer);
+      const q = inputEl.value.trim();
+      if (q.length < 2) { hide(); return; }
+      timer = setTimeout(async () => {
+        const results = await geocodeSearch(q);
+        lastResults = results;
+        if (!results.length) { hide(); return; }
+        boxEl.innerHTML = results.map((r, i) => `
+          <div class="suggestion-item" role="option" data-idx="${i}">
+            <span class="suggestion-main">${escapeHtml(r.main)}</span>
+            ${r.sub ? `<span class="suggestion-sub">${escapeHtml(r.sub)}</span>` : ''}
+          </div>
+        `).join('');
+        boxEl.hidden = false;
+      }, 300);
+    });
+
+    boxEl.addEventListener('mousedown', ev => {
+      const item = ev.target.closest('.suggestion-item');
+      if (!item) return;
+      ev.preventDefault();
+      const chosen = lastResults[Number(item.dataset.idx)];
+      if (chosen) {
+        setViaPoint(viaId, chosen);
+        hide();
+      }
+    });
+
+    inputEl.addEventListener('keydown', async ev => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        if (!boxEl.hidden && lastResults.length > 0) {
+          setViaPoint(viaId, lastResults[0]);
+          hide();
+        } else if (inputEl.value.trim().length >= 2) {
+          const results = await geocodeSearch(inputEl.value.trim());
+          if (results.length > 0) {
+            setViaPoint(viaId, results[0]);
+            hide();
+          }
+        }
+      } else if (ev.key === 'Escape') {
+        hide();
+      }
+    });
+
+    inputEl.addEventListener('blur', () => setTimeout(hide, 160));
+  }
+
+  function useGpsForVia(viaId) {
+    if (!navigator.geolocation) {
+      setStatus('Selaimesi ei tue GPS-paikannusta.', 'error');
+      return;
+    }
+    setStatus('Haetaan omaa sijaintia...', 'info');
+    navigator.geolocation.getCurrentPosition(
+      async pos => {
+        const lat = pos.coords.latitude;
+        const lon = pos.coords.longitude;
+        const label = await reverseGeocodeLabel(lat, lon);
+        setViaPoint(viaId, { lat, lon, label });
+        setStatus('');
+      },
+      err => {
+        setStatus(`Sijaintia ei saatu haettua (${err.message || 'lupa evätty'}). Voit valita pisteen myös kartalta.`, 'warn');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
   }
 
   async function geocodeSearch(query) {
@@ -510,8 +802,9 @@
   }
 
   // ==================== OSRM Routing & ~50 km Sampling ====================
-  async function fetchOsrmRoute(origin, dest) {
-    const url = `https://router.project-osrm.org/route/v1/driving/${origin.lon},${origin.lat};${dest.lon},${dest.lat}?overview=full&geometries=geojson&steps=true`;
+  async function fetchOsrmRoute(stops) {
+    const coordStr = stops.map(s => `${s.lon},${s.lat}`).join(';');
+    const url = `https://router.project-osrm.org/route/v1/driving/${coordStr}?overview=full&geometries=geojson&steps=true`;
     const res = await fetch(url);
     if (!res.ok) throw new Error(`Reitityspalvelu vastasi virheellä (${res.status}).`);
     const data = await res.json();
@@ -998,6 +1291,12 @@
       const res = await geocodeSearch(el.originInput.value.trim());
       if (res.length) setPoint('origin', res[0], { pan: false });
     }
+    for (const via of state.vias) {
+      if (via.lat == null && via.inputVal && via.inputVal.trim()) {
+        const res = await geocodeSearch(via.inputVal.trim());
+        if (res.length) setViaPoint(via.id, res[0], { pan: false });
+      }
+    }
     if (!state.dest && el.destInput.value.trim()) {
       const res = await geocodeSearch(el.destInput.value.trim());
       if (res.length) setPoint('dest', res[0], { pan: false });
@@ -1007,6 +1306,9 @@
       setStatus('Valitse ensin lähtöpiste ja kohde (osoite, oma sijainti tai kartalta).', 'warn');
       return;
     }
+
+    const activeVias = state.vias.filter(v => v.lat != null && v.lon != null);
+    const routeStops = [state.origin, ...activeVias, state.dest];
 
     state.isLoading = true;
     state.refreshNonce = Date.now();
@@ -1020,7 +1322,7 @@
       setStatus('Lasketaan reittiä OpenStreetMap-tietojen avulla...', 'info');
 
       const [route, camStations, trafficMessages] = await Promise.all([
-        fetchOsrmRoute(state.origin, state.dest),
+        fetchOsrmRoute(routeStops),
         getWeathercamStations(forceRefresh).catch(err => {
           console.warn('Kelikameroiden haku epäonnistui:', err);
           return [];
@@ -1030,6 +1332,24 @@
           return [];
         })
       ]);
+
+      // Compute exact arrival distance & ETA for each active via-point from OSRM legs
+      let legDistAcc = 0;
+      let legDurAcc = 0;
+      state.vias.forEach(v => { v.etaText = ''; });
+      for (let i = 0; i < activeVias.length; i++) {
+        const leg = route.legs?.[i];
+        if (!leg) break;
+        legDistAcc += leg.distance || 0;
+        legDurAcc += leg.duration || 0;
+        const viaEta = new Date(departureDate.getTime() + legDurAcc * 1000);
+        activeVias[i].etaText = `${Math.round(legDistAcc / 1000)} km · n. klo ${formatTimeFi(viaEta)}`;
+        const hint = document.getElementById(`via-coords-${activeVias[i].id}`);
+        if (hint) {
+          hint.textContent = `${activeVias[i].lat.toFixed(4)}, ${activeVias[i].lon.toFixed(4)} · ${activeVias[i].etaText}`;
+        }
+      }
+      syncViaMarkers();
 
       const polyline = buildDetailedPolyline(route);
       const waypoints = sampleRouteWaypoints(polyline, departureDate, state.origin.label, state.dest.label);
@@ -1507,6 +1827,9 @@
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({
         origin: state.origin,
+        vias: state.vias.filter(v => v.lat != null && v.lon != null).map(v => ({
+          lat: v.lat, lon: v.lon, label: v.label
+        })),
         dest: state.dest
       }));
     } catch (_) { /* ignore */ }
@@ -1518,9 +1841,20 @@
       if (!raw) return;
       const saved = JSON.parse(raw);
       if (saved.origin?.lat && saved.origin?.lon) setPoint('origin', saved.origin, { pan: false });
+      if (Array.isArray(saved.vias)) {
+        for (const v of saved.vias) {
+          if (v?.lat != null && v?.lon != null) {
+            addViaPoint(v, { focus: false, autoRoute: false });
+          }
+        }
+      }
       if (saved.dest?.lat && saved.dest?.lon) setPoint('dest', saved.dest, { pan: false });
-      if (saved.origin && saved.dest) {
-        map.fitBounds([[saved.origin.lat, saved.origin.lon], [saved.dest.lat, saved.dest.lon]], { padding: [50, 50] });
+      const boundsPts = [];
+      if (saved.origin?.lat != null) boundsPts.push([saved.origin.lat, saved.origin.lon]);
+      state.vias.forEach(v => { if (v.lat != null) boundsPts.push([v.lat, v.lon]); });
+      if (saved.dest?.lat != null) boundsPts.push([saved.dest.lat, saved.dest.lon]);
+      if (boundsPts.length >= 2) {
+        map.fitBounds(boundsPts, { padding: [50, 50] });
       }
     } catch (_) { /* ignore */ }
   }
@@ -1535,6 +1869,31 @@
   el.originMapBtn.addEventListener('click', () => setPickMode(state.pickMode === 'origin' ? null : 'origin'));
   el.destMapBtn.addEventListener('click', () => setPickMode(state.pickMode === 'dest' ? null : 'dest'));
   el.cancelMapPickBtn.addEventListener('click', () => setPickMode(null));
+
+  el.addViaBtn.addEventListener('click', () => addViaPoint(null, { focus: true }));
+
+  el.viaPointsList.addEventListener('click', ev => {
+    const remBtn = ev.target.closest('[data-via-remove]');
+    if (remBtn) {
+      removeViaPoint(remBtn.dataset.viaRemove);
+      return;
+    }
+    const moveBtn = ev.target.closest('[data-via-move]');
+    if (moveBtn) {
+      moveViaPoint(moveBtn.dataset.viaId, moveBtn.dataset.viaMove);
+      return;
+    }
+    const gpsBtn = ev.target.closest('[data-via-gps]');
+    if (gpsBtn) {
+      useGpsForVia(gpsBtn.dataset.viaGps);
+      return;
+    }
+    const mapBtn = ev.target.closest('[data-via-map]');
+    if (mapBtn) {
+      const mode = `via:${mapBtn.dataset.viaMap}`;
+      setPickMode(state.pickMode === mode ? null : mode);
+    }
+  });
 
   el.swapBtn.addEventListener('click', () => {
     const prevO = state.origin;
@@ -1552,6 +1911,14 @@
 
     if (prevO) setPoint('dest', prevO, { pan: false });
     else { el.destInput.value = prevOVal; el.destCoords.textContent = ''; }
+
+    if (state.vias.length > 0) {
+      state.vias.reverse();
+      state.vias.forEach(v => { v.etaText = ''; });
+      renderViaPointsList();
+      syncViaMarkers();
+      saveLastPoints();
+    }
 
     if (state.origin && state.dest && state.routeData) runRouteSearch(false);
   });
@@ -1577,6 +1944,7 @@
     btn.addEventListener('click', () => {
       const qr = QUICK_ROUTES[btn.dataset.quick];
       if (!qr) return;
+      clearAllVias();
       setPoint('origin', qr.origin, { pan: false });
       setPoint('dest', qr.dest, { pan: false });
       runRouteSearch(false);
@@ -1594,25 +1962,37 @@
     });
   });
 
-  // Map click: either fulfill pickMode or offer quick A/B popup
+  // Map click: either fulfill pickMode or offer quick A / Via (C,D...) / B popup
   map.on('click', async ev => {
     const { lat, lng } = ev.latlng;
     if (state.pickMode) {
       const mode = state.pickMode;
       setPickMode(null);
-      setPoint(mode, { lat, lon: lng, label: `${lat.toFixed(4)}, ${lng.toFixed(4)}` }, { pan: false });
-      const label = await reverseGeocodeLabel(lat, lng);
-      setPoint(mode, { lat, lon: lng, label }, { pan: false });
+      const fallbackLabel = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+      if (mode.startsWith('via:')) {
+        const vid = mode.slice(4);
+        setViaPoint(vid, { lat, lon: lng, label: fallbackLabel }, { pan: false });
+        const label = await reverseGeocodeLabel(lat, lng);
+        setViaPoint(vid, { lat, lon: lng, label }, { pan: false });
+        if (state.origin && state.dest && state.routeData) runRouteSearch(false);
+      } else {
+        setPoint(mode, { lat, lon: lng, label: fallbackLabel }, { pan: false });
+        const label = await reverseGeocodeLabel(lat, lng);
+        setPoint(mode, { lat, lon: lng, label }, { pan: false });
+        if (state.origin && state.dest && state.routeData) runRouteSearch(false);
+      }
       return;
     }
 
+    const nextL = viaLetter(state.vias.length);
     const popupEl = document.createElement('div');
     popupEl.className = 'popup-box';
     popupEl.innerHTML = `
       <h4>Valitse karttapiste</h4>
       <p>${lat.toFixed(4)}, ${lng.toFixed(4)}</p>
       <div class="popup-actions">
-        <button type="button" class="popup-btn" data-act="origin">Lähtöpiste (A)</button>
+        <button type="button" class="popup-btn origin" data-act="origin">Lähtö (A)</button>
+        <button type="button" class="popup-btn via" data-act="via">Etappi (${escapeHtml(nextL)})</button>
         <button type="button" class="popup-btn secondary" data-act="dest">Kohde (B)</button>
       </div>
     `;
@@ -1621,9 +2001,18 @@
       btn.addEventListener('click', async () => {
         const which = btn.dataset.act;
         map.closePopup(popup);
-        setPoint(which, { lat, lon: lng, label: `${lat.toFixed(4)}, ${lng.toFixed(4)}` }, { pan: false });
-        const label = await reverseGeocodeLabel(lat, lng);
-        setPoint(which, { lat, lon: lng, label }, { pan: false });
+        const fallbackLabel = `${lat.toFixed(4)}, ${lng.toFixed(4)}`;
+        if (which === 'via') {
+          const via = addViaPoint({ lat, lon: lng, label: fallbackLabel }, { focus: false, autoRoute: false });
+          const label = await reverseGeocodeLabel(lat, lng);
+          setViaPoint(via.id, { lat, lon: lng, label }, { pan: false });
+          if (state.origin && state.dest && state.routeData) runRouteSearch(false);
+        } else {
+          setPoint(which, { lat, lon: lng, label: fallbackLabel }, { pan: false });
+          const label = await reverseGeocodeLabel(lat, lng);
+          setPoint(which, { lat, lon: lng, label }, { pan: false });
+          if (state.origin && state.dest && state.routeData) runRouteSearch(false);
+        }
       });
     });
   });
