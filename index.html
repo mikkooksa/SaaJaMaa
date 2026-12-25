@@ -27,9 +27,9 @@
     </div>
   </header>
 
-  <main class="app-layout">
+  <main id="appLayout" class="app-layout">
     <!-- Left column: controls & route timeline -->
-    <aside class="sidebar">
+    <aside id="sidebarPanel" class="sidebar">
       <section class="panel form-panel" aria-label="Reitin valinta">
         <div class="field-group">
           <label for="originInput">Lähtöpiste (A)</label>
@@ -163,6 +163,11 @@
       </div>
 
       <div id="map"></div>
+
+      <button id="togglePanelBtn" type="button" class="panel-toggle-btn" aria-expanded="true" aria-controls="sidebarPanel" title="Piilota tai näytä valikko">
+        <span class="panel-toggle-arrow" aria-hidden="true">▼</span>
+        <span class="panel-toggle-label">Piilota valikko</span>
+      </button>
     </section>
   </main>
 

@@ -116,6 +116,8 @@
     toggleCameras: document.getElementById('toggleCameras'),
     toggleDisruptions: document.getElementById('toggleDisruptions'),
     fitRouteBtn: document.getElementById('fitRouteBtn'),
+    appLayout: document.getElementById('appLayout'),
+    togglePanelBtn: document.getElementById('togglePanelBtn'),
     lightbox: document.getElementById('lightbox'),
     lightboxTitle: document.getElementById('lightboxTitle'),
     lightboxMeta: document.getElementById('lightboxMeta'),
@@ -1682,6 +1684,22 @@
     if (!state.routeData) return;
     const latLngs = state.routeData.polyline.points.map(p => [p.lat, p.lon]);
     map.fitBounds(L.latLngBounds(latLngs).pad(0.12));
+  });
+
+  // Hide / show bottom menu (mobile) or sidebar (desktop)
+  function setPanelHidden(hidden) {
+    el.appLayout.classList.toggle('panel-hidden', hidden);
+    el.togglePanelBtn.setAttribute('aria-expanded', String(!hidden));
+    const labelEl = el.togglePanelBtn.querySelector('.panel-toggle-label');
+    if (labelEl) labelEl.textContent = hidden ? 'Näytä valikko' : 'Piilota valikko';
+    if (hidden) window.scrollTo({ top: 0, behavior: 'instant' });
+    requestAnimationFrame(() => map.invalidateSize());
+    setTimeout(() => map.invalidateSize(), 150);
+  }
+
+  el.togglePanelBtn.addEventListener('click', () => {
+    const isHidden = el.appLayout.classList.contains('panel-hidden');
+    setPanelHidden(!isHidden);
   });
 
   // Lightbox close & Escape key

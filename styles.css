@@ -1172,6 +1172,61 @@ input[type="datetime-local"]:focus {
   text-align: center;
 }
 
+/* Hide / show menu floating toggle button */
+.panel-toggle-btn {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 650;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  background: rgba(11, 17, 32, 0.92);
+  color: var(--text);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  padding: 8px 16px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(8px);
+  white-space: nowrap;
+  transition: background 0.15s ease, transform 0.1s ease, border-color 0.15s ease;
+}
+
+.panel-toggle-btn:hover {
+  background: var(--card-hover);
+  border-color: #7dd3fc;
+}
+
+.panel-toggle-btn:active {
+  transform: translateX(-50%) translateY(1px);
+}
+
+.panel-toggle-arrow {
+  display: inline-block;
+  font-size: 0.75rem;
+  color: var(--accent);
+  transition: transform 0.2s ease;
+  /* Desktop default: sidebar is on the left -> point left when open */
+  transform: rotate(90deg);
+}
+
+.app-layout.panel-hidden {
+  grid-template-columns: 1fr;
+}
+
+.app-layout.panel-hidden .sidebar {
+  display: none;
+}
+
+.app-layout.panel-hidden .panel-toggle-arrow {
+  /* Desktop hidden -> point right to bring sidebar back */
+  transform: rotate(-90deg);
+}
+
 /* Mobile responsive */
 @media (max-width: 960px) {
   .app-layout {
@@ -1183,6 +1238,28 @@ input[type="datetime-local"]:focus {
     order: -1;
     height: 46vh;
     min-height: 300px;
+  }
+
+  .app-layout.panel-hidden .map-pane {
+    height: calc(100vh - 59px);
+    height: calc(100dvh - 59px);
+    min-height: 420px;
+  }
+
+  .panel-toggle-btn {
+    bottom: 24px;
+    padding: 7px 14px;
+    font-size: 0.82rem;
+  }
+
+  .panel-toggle-arrow {
+    /* Mobile open -> point down toward bottom menu */
+    transform: rotate(0deg);
+  }
+
+  .app-layout.panel-hidden .panel-toggle-arrow {
+    /* Mobile hidden -> point up to bring bottom menu back */
+    transform: rotate(180deg);
   }
 
   .sidebar {
