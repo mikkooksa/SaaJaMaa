@@ -119,6 +119,8 @@
     toggleWeather: document.getElementById('toggleWeather'),
     toggleCameras: document.getElementById('toggleCameras'),
     toggleDisruptions: document.getElementById('toggleDisruptions'),
+    toggleFuel: document.getElementById('toggleFuel'),
+    locateMeBtn: document.getElementById('locateMeBtn'),
     fitRouteBtn: document.getElementById('fitRouteBtn'),
     appLayout: document.getElementById('appLayout'),
     togglePanelBtn: document.getElementById('togglePanelBtn'),
@@ -140,9 +142,11 @@
 
   const layers = {
     endpoints: L.layerGroup().addTo(map),
+    myLocation: L.layerGroup().addTo(map),
     route: L.layerGroup().addTo(map),
     weather: L.layerGroup().addTo(map),
     cameras: L.layerGroup().addTo(map),
+    fuel: L.layerGroup().addTo(map),
     disruptions: L.layerGroup().addTo(map)
   };
 
@@ -625,6 +629,96 @@
     inputEl.addEventListener('blur', () => setTimeout(hide, 160));
   }
 
+  // ==================== User Own Location on Map ====================
+  let myLocationMarker = null;
+  let myLocationCircle = null;
+
+  function renderMyLocationMarker(lat, lon, accuracy = null, label = null) {
+    layers.myLocation.clearLayers();
+    const updatedAt = new Date().toLocaleTimeString('fi-FI', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+    if (accuracy && accuracy > 15) {
+      myLocationCircle = L.circle([lat, lon], {
+        radius: Math.min(accuracy, 2500),
+        color: '#3b82f6',
+        weight: 1.5,
+        fillColor: '#3b82f6',
+        fillOpacity: 0.14,
+        interactive: false
+      }).addTo(layers.myLocation);
+    }
+
+    myLocationMarker = L.marker([lat, lon], {
+      icon: L.divIcon({
+        className: '',
+        html: '<div class="marker-my-loc" title="Oma sijainti"></div>',
+        iconSize: [18, 18],
+        iconAnchor: [9, 9]
+      }),
+      zIndexOffset: 950
+    }).addTo(layers.myLocation);
+
+    const placeText = label || `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+    const accText = accuracy ? ` · ±${Math.round(accuracy)} m` : '';
+    myLocationMarker.bindTooltip(`📍 Oma sijainti (${updatedAt})`);
+
+    const popEl = document.createElement('div');
+    popEl.className = 'popup-box';
+    popEl.innerHTML = `
+      <h4>📍 Oma sijainti</h4>
+      <p>${escapeHtml(placeText)}</p>
+      <p style="font-size:12px;color:#93c5fd;">Päivitetty klo ${escapeHtml(updatedAt)}${escapeHtml(accText)}</p>
+      <div class="popup-actions">
+        <button type="button" class="popup-btn origin" data-act="set-origin">Lähtöpiste (A)</button>
+        <button type="button" class="popup-btn" data-act="refresh-loc">↻ Päivitä</button>
+      </div>
+    `;
+    popEl.querySelector('[data-act="set-origin"]').addEventListener('click', () => {
+      map.closePopup();
+      setPoint('origin', { lat, lon, label: placeText }, { pan: false });
+      if (state.origin && state.dest && state.routeData) runRouteSearch(false);
+    });
+    popEl.querySelector('[data-act="refresh-loc"]').addEventListener('click', () => {
+      map.closePopup();
+      updateMyLocation({ pan: true, silent: false });
+    });
+    myLocationMarker.bindPopup(popEl);
+  }
+
+  function updateMyLocation({ pan = true, silent = false } = {}) {
+    if (!navigator.geolocation) {
+      if (!silent) setStatus('Selaimesi ei tue GPS-paikannusta.', 'error');
+      return;
+    }
+    if (!silent) {
+      el.locateMeBtn.disabled = true;
+      el.locateMeBtn.textContent = '📍 Haetaan...';
+    }
+    navigator.geolocation.getCurrentPosition(
+      async pos => {
+        const { latitude: lat, longitude: lon, accuracy } = pos.coords;
+        renderMyLocationMarker(lat, lon, accuracy, null);
+        if (pan) {
+          map.setView([lat, lon], Math.max(map.getZoom(), 11));
+        }
+        if (!silent) {
+          el.locateMeBtn.disabled = false;
+          el.locateMeBtn.textContent = '📍 Päivitä sijainti';
+        }
+        const label = await reverseGeocodeLabel(lat, lon);
+        renderMyLocationMarker(lat, lon, accuracy, label);
+      },
+      err => {
+        if (!silent) {
+          el.locateMeBtn.disabled = false;
+          el.locateMeBtn.textContent = '📍 Päivitä sijainti';
+          setStatus(`Omaa sijaintia ei saatu haettua (${err.message || 'lupa evätty'}).`, 'warn');
+        }
+      },
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
+    );
+  }
+
   function useGpsForVia(viaId) {
     if (!navigator.geolocation) {
       setStatus('Selaimesi ei tue GPS-paikannusta.', 'error');
@@ -636,13 +730,14 @@
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
         const label = await reverseGeocodeLabel(lat, lon);
+        renderMyLocationMarker(lat, lon, pos.coords.accuracy, label);
         setViaPoint(viaId, { lat, lon, label });
         setStatus('');
       },
       err => {
         setStatus(`Sijaintia ei saatu haettua (${err.message || 'lupa evätty'}). Voit valita pisteen myös kartalta.`, 'warn');
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   }
 
@@ -791,13 +886,14 @@
         const lat = pos.coords.latitude;
         const lon = pos.coords.longitude;
         const label = await reverseGeocodeLabel(lat, lon);
+        renderMyLocationMarker(lat, lon, pos.coords.accuracy, label);
         setPoint(which, { lat, lon, label });
         setStatus('');
       },
       err => {
         setStatus(`Sijaintia ei saatu haettua (${err.message || 'lupa evätty'}). Voit valita pisteen myös kartalta.`, 'warn');
       },
-      { enableHighAccuracy: true, timeout: 10000 }
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
     );
   }
 
@@ -1282,6 +1378,141 @@
     return matched;
   }
 
+  // ==================== Overpass API: Fuel / Service Stations Along Route ====================
+  async function fetchFuelStationsAlongRoute(polyline, departureDate) {
+    const pts = polyline.points;
+    if (pts.length < 2) return [];
+
+    // Split route into up to 10 tight bounding boxes so Overpass spatial index responds in <1s
+    const chunkCount = Math.min(10, Math.max(1, Math.ceil(polyline.totalDist / 60000)));
+    const chunkSize = Math.max(1, Math.floor(pts.length / chunkCount));
+    const clauses = [];
+    for (let i = 0; i < pts.length; i += chunkSize) {
+      const end = Math.min(pts.length, i + chunkSize + 1);
+      let s = Infinity, n = -Infinity, w = Infinity, e = -Infinity;
+      for (let j = i; j < end; j++) {
+        const p = pts[j];
+        if (p.lat < s) s = p.lat;
+        if (p.lat > n) n = p.lat;
+        if (p.lon < w) w = p.lon;
+        if (p.lon > e) e = p.lon;
+      }
+      s -= 0.02; n += 0.02; w -= 0.04; e += 0.04;
+      clauses.push(
+        `node["amenity"="fuel"](${s.toFixed(4)},${w.toFixed(4)},${n.toFixed(4)},${e.toFixed(4)});` +
+        `way["amenity"="fuel"](${s.toFixed(4)},${w.toFixed(4)},${n.toFixed(4)},${e.toFixed(4)});`
+      );
+    }
+
+    const query = `[out:json][timeout:15];(${clauses.join('')});out center tags;`;
+    const endpoints = [
+      'https://overpass-api.de/api/interpreter',
+      'https://overpass.kumi.systems/api/interpreter'
+    ];
+
+    let elements = null;
+    for (const ep of endpoints) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+      try {
+        const res = await fetch(ep, {
+          method: 'POST',
+          headers: {
+            'Accept': 'application/json',
+            'Content-Type': 'application/x-www-form-urlencoded'
+          },
+          body: 'data=' + encodeURIComponent(query),
+          signal: controller.signal
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          const data = await res.json();
+          elements = data.elements || [];
+          break;
+        }
+      } catch (_) {
+        clearTimeout(timer);
+      }
+    }
+    if (!elements || !elements.length) return [];
+
+    // Downsample polyline for fast exact distance checks
+    const fastPts = [pts[0]];
+    for (let i = 1; i < pts.length - 1; i++) {
+      if (pts[i].cumDist - fastPts[fastPts.length - 1].cumDist >= 120) {
+        fastPts.push(pts[i]);
+      }
+    }
+    fastPts.push(pts[pts.length - 1]);
+
+    const rawStations = [];
+    for (const item of elements) {
+      const lat = item.lat ?? item.center?.lat;
+      const lon = item.lon ?? item.center?.lon;
+      if (lat == null || lon == null) continue;
+
+      let bestDist = Infinity;
+      let bestRouteDist = 0;
+      let bestRouteDur = 0;
+      for (let i = 0; i < fastPts.length - 1; i++) {
+        const a = fastPts[i];
+        const b = fastPts[i + 1];
+        if (lat < Math.min(a.lat, b.lat) - 0.015 || lat > Math.max(a.lat, b.lat) + 0.015) continue;
+        if (lon < Math.min(a.lon, b.lon) - 0.03 || lon > Math.max(a.lon, b.lon) + 0.03) continue;
+        const { dist, t } = pointToSegmentMeters(lat, lon, a.lat, a.lon, b.lat, b.lon);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestRouteDist = a.cumDist + (b.cumDist - a.cumDist) * t;
+          bestRouteDur = a.cumDur + (b.cumDur - a.cumDur) * t;
+        }
+      }
+
+      // Keep stations within 1200 m of the route
+      if (bestDist > 1200) continue;
+
+      const tags = item.tags || {};
+      const name = tags.name || tags.brand || tags.operator || 'Huoltoasema';
+      const brand = tags.brand || tags.operator || '';
+      const street = tags['addr:street']
+        ? (tags['addr:housenumber'] ? `${tags['addr:street']} ${tags['addr:housenumber']}` : tags['addr:street'])
+        : '';
+      const address = [street, tags['addr:city'] || ''].filter(Boolean).join(', ');
+      const facilities = [];
+      if (tags.shop && tags.shop !== 'no') facilities.push('Kauppa');
+      if (tags.restaurant === 'yes' || tags.cafe === 'yes' || tags.fast_food === 'yes') facilities.push('Kahvila/ruoka');
+      if (tags.toilets === 'yes') facilities.push('WC');
+      if (tags['fuel:electricity'] === 'yes') facilities.push('Sähkölataus');
+      if (tags.car_wash === 'yes') facilities.push('Autopesu');
+      if (tags.compressed_air === 'yes') facilities.push('Ilmapiste');
+
+      rawStations.push({
+        id: `${item.type}_${item.id}`,
+        lat,
+        lon,
+        name,
+        brand,
+        openingHours: tags.opening_hours || '',
+        address,
+        facilities,
+        tagCount: Object.keys(tags).length,
+        distFromRouteMeters: bestDist,
+        routeDistMeters: bestRouteDist,
+        routeEta: new Date(departureDate.getTime() + bestRouteDur * 1000)
+      });
+    }
+
+    // Deduplicate overlapping node/way pairs within 65 m (keep richer tags)
+    rawStations.sort((a, b) => b.tagCount - a.tagCount);
+    const deduped = [];
+    for (const st of rawStations) {
+      const dup = deduped.some(existing => haversineMeters(existing.lat, existing.lon, st.lat, st.lon) < 65);
+      if (!dup) deduped.push(st);
+    }
+
+    deduped.sort((a, b) => a.routeDistMeters - b.routeDistMeters);
+    return deduped;
+  }
+
   // ==================== Main Orchestration ====================
   async function runRouteSearch(forceRefresh = false) {
     if (state.isLoading) return;
@@ -1367,7 +1598,7 @@
 
       setStatus(`Haetaan Ilmatieteen laitoksen ennusteita (${waypoints.length} pistettä) ja kelikameroiden tietoja...`, 'info');
 
-      // Fetch FMI forecasts & camera details in parallel with polite concurrency
+      // Fetch FMI forecasts, camera details & route fuel stations in parallel
       const fmiPromise = mapPool(waypoints, 5, async wp => {
         try {
           wp.weather = await fetchFmiForecastForWaypoint(wp);
@@ -1386,7 +1617,12 @@
         }
       });
 
-      await Promise.all([fmiPromise, camPromise]);
+      const fuelPromise = fetchFuelStationsAlongRoute(polyline, departureDate).catch(err => {
+        console.warn('Huoltoasemien haku epäonnistui:', err);
+        return [];
+      });
+
+      const [, , fuelStations] = await Promise.all([fmiPromise, camPromise, fuelPromise]);
 
       // Attach hydrated camera details and enrich intermediate waypoint place names
       for (const wp of waypoints) {
@@ -1443,6 +1679,7 @@
         arrivalDate: new Date(departureDate.getTime() + polyline.totalDur * 1000),
         waypoints,
         disruptions,
+        fuelStations,
         roadNumbers: polyline.allRoadNumbers
       };
 
@@ -1631,6 +1868,7 @@
     layers.route.clearLayers();
     layers.weather.clearLayers();
     layers.cameras.clearLayers();
+    layers.fuel.clearLayers();
     layers.disruptions.clearLayers();
 
     // Draw main route polyline
@@ -1747,6 +1985,42 @@
       d._marker = marker;
     });
 
+    // Draw fuel / service stations along the route
+    (rd.fuelStations || []).forEach(st => {
+      const marker = L.marker([st.lat, st.lon], {
+        icon: L.divIcon({
+          className: '',
+          html: `<div class="marker-fuel" title="${escapeHtml(st.name)}">⛽</div>`,
+          iconSize: [24, 24],
+          iconAnchor: [12, 12]
+        }),
+        zIndexOffset: 360
+      }).addTo(layers.fuel);
+
+      const distOffText = st.distFromRouteMeters < 1000
+        ? `${Math.round(st.distFromRouteMeters)} m reitiltä`
+        : `${(st.distFromRouteMeters / 1000).toFixed(1)} km reitiltä`;
+      const brandNote = st.brand && !st.name.toLowerCase().includes(st.brand.toLowerCase()) ? ` (${st.brand})` : '';
+
+      const popEl = document.createElement('div');
+      popEl.className = 'popup-box';
+      popEl.innerHTML = `
+        <h4>⛽ ${escapeHtml(st.name)}${escapeHtml(brandNote)}</h4>
+        <p>${Math.round(st.routeDistMeters / 1000)} km · n. klo <strong>${formatTimeFi(st.routeEta)}</strong> (${escapeHtml(distOffText)})</p>
+        ${st.openingHours ? `<p>🕒 ${escapeHtml(st.openingHours)}</p>` : ''}
+        ${st.address ? `<p>📍 ${escapeHtml(st.address)}</p>` : ''}
+        ${st.facilities.length ? `<p style="color:#5eead4;font-size:12px;">${escapeHtml(st.facilities.join(' · '))}</p>` : ''}
+        <div class="popup-actions">
+          <button type="button" class="popup-btn via" data-add-fuel-via="1">+ Lisää välietapiksi</button>
+        </div>
+      `;
+      popEl.querySelector('[data-add-fuel-via]').addEventListener('click', () => {
+        map.closePopup();
+        addViaPoint({ lat: st.lat, lon: st.lon, label: st.name }, { focus: false, autoRoute: true });
+      });
+      marker.bindPopup(popEl);
+    });
+
     syncMapLayerVisibility();
     map.fitBounds(routeLine.getBounds().pad(0.12));
   }
@@ -1762,6 +2036,7 @@
     sync(el.toggleWeather, layers.weather);
     sync(el.toggleCameras, layers.cameras);
     sync(el.toggleDisruptions, layers.disruptions);
+    sync(el.toggleFuel, layers.fuel);
   }
 
   function highlightWaypointCard(idx) {
@@ -2069,6 +2344,8 @@
   el.toggleWeather.addEventListener('change', syncMapLayerVisibility);
   el.toggleCameras.addEventListener('change', syncMapLayerVisibility);
   el.toggleDisruptions.addEventListener('change', syncMapLayerVisibility);
+  el.toggleFuel.addEventListener('change', syncMapLayerVisibility);
+  el.locateMeBtn.addEventListener('click', () => updateMyLocation({ pan: true, silent: false }));
   el.fitRouteBtn.addEventListener('click', () => {
     if (!state.routeData) return;
     const latLngs = state.routeData.polyline.points.map(p => [p.lat, p.lon]);
@@ -2106,4 +2383,10 @@
   // ==================== Init ====================
   el.departureInput.value = toDatetimeLocalValue(new Date());
   restoreLastPoints();
+  // Silently show own location on map if permission was already granted
+  if (navigator.permissions?.query) {
+    navigator.permissions.query({ name: 'geolocation' }).then(res => {
+      if (res.state === 'granted') updateMyLocation({ pan: false, silent: true });
+    }).catch(() => {});
+  }
 })();
